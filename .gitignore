@@ -1,0 +1,16 @@
+# build output
+/target
+# convenience copy of the built binary
+/dzip.exe
+/dzip
+dist/
+
+# resume journals
+*.dzip-journal
+
+# scratch space used by the benchmarks in docs/TESTING.md
+/.tmp
+
+# editor and OS noise
+.DS_Store
+Thumbs.db
