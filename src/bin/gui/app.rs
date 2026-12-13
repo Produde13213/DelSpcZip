@@ -19,6 +19,8 @@ use eframe::egui::{
 use zip::CompressionMethod;
 
 use crate::theme::{self, Icon};
+use crate::settings::{Settings, CompressionMethodSetting};
+use crate::update::{UpdateChecker, UpdateCheckResult};
 
 const SIDEBAR_W: f32 = 232.0;
 
@@ -26,6 +28,7 @@ const SIDEBAR_W: f32 = 232.0;
 enum View {
     Extract,
     Create,
+    Settings,
     About,
 }
 
@@ -43,6 +46,11 @@ pub struct App {
     free_cache: Option<(Instant, u64)>,
     shot: Option<Shot>,
     frames: u64,
+    settings: Settings,
+    pending_settings_save: bool,
+    update_checker: Option<UpdateChecker>,
+    show_update_available: bool,
+    show_shortcuts_help: bool,
 }
 
 struct Shot {
@@ -214,49 +222,6 @@ enum ExtractMsg {
     Done(Result<ExtractReport, String>),
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Method {
-    Store,
-    Deflate,
-    Bzip2,
-    Zstd,
-    Xz,
-    Ppmd,
-}
-
-impl Method {
-    const ALL: [Method; 6] = [
-        Method::Store,
-        Method::Deflate,
-        Method::Bzip2,
-        Method::Zstd,
-        Method::Xz,
-        Method::Ppmd,
-    ];
-
-    fn label(self) -> &'static str {
-        match self {
-            Method::Store => "Store",
-            Method::Deflate => "Deflate",
-            Method::Bzip2 => "Bzip2",
-            Method::Zstd => "Zstd",
-            Method::Xz => "Xz",
-            Method::Ppmd => "Ppmd",
-        }
-    }
-
-    fn compression(self) -> CompressionMethod {
-        match self {
-            Method::Store => CompressionMethod::Stored,
-            Method::Deflate => CompressionMethod::Deflated,
-            Method::Bzip2 => CompressionMethod::Bzip2,
-            Method::Zstd => CompressionMethod::Zstd,
-            Method::Xz => CompressionMethod::Xz,
-            Method::Ppmd => CompressionMethod::Ppmd,
-        }
-    }
-}
-
 #[derive(Default)]
 struct CreateProgress {
     total: u64,
@@ -277,7 +242,7 @@ struct CreateState {
     input: Option<PathBuf>,
     output: String,
     output_touched: bool,
-    method: Method,
+    method: CompressionMethodSetting,
     protect: bool,
     password: String,
     aes: bool,
@@ -297,7 +262,7 @@ impl CreateState {
             input: None,
             output: String::new(),
             output_touched: false,
-            method: Method::Deflate,
+            method: CompressionMethodSetting::Deflate,
             protect: false,
             password: String::new(),
             focus_password: false,
@@ -387,7 +352,7 @@ fn human(bytes: u64) -> String {
 }
 
 impl App {
-    pub fn new(cc: &eframe::CreationContext<'_>, startup: Startup) -> Self {
+    pub fn new(cc: &eframe::CreationContext<'_>, startup: Startup, settings: Settings) -> Self {
         theme::apply(&cc.egui_ctx);
         let mut app = Self {
             view: View::Extract,
@@ -400,7 +365,35 @@ impl App {
                 requested: false,
             }),
             frames: 0,
+            settings,
+            pending_settings_save: false,
+            update_checker: None,
+            show_update_available: false,
+            show_shortcuts_help: false,
         };
+
+        // Apply settings to extract state
+        app.extract.reclaim = app.settings.default_reclaim;
+        app.extract.jobs = if app.settings.default_jobs == 0 {
+            default_jobs()
+        } else {
+            app.settings.default_jobs
+        };
+        app.extract.force = app.settings.default_force;
+        app.extract.ignore_space = app.settings.default_ignore_space;
+        if let Some(output) = &app.settings.default_output_path {
+            app.extract.output = output.to_string_lossy().into_owned();
+        }
+
+        // Apply settings to create state
+        app.create.method = app.settings.default_compression;
+        app.create.aes = app.settings.default_aes;
+        app.create.protect = app.settings.default_protect;
+        if let Some(output) = &app.settings.default_create_output {
+            app.create.output = output.to_string_lossy().into_owned();
+            app.create.output_touched = true;
+        }
+
         if let Some(view) = startup.view.as_deref() {
             app.view = match view {
                 "create" => View::Create,
@@ -411,6 +404,12 @@ impl App {
         if let Some(archive) = startup.archive {
             app.load_archive(archive);
         }
+
+        // Start update checker if enabled
+        if app.settings.check_updates_on_startup {
+            app.update_checker = Some(UpdateChecker::new());
+        }
+
         app
     }
 
@@ -427,6 +426,11 @@ impl App {
             .parent()
             .map(|parent| parent.to_string_lossy().into_owned())
             .unwrap_or_default();
+        
+        // Track recent files
+        self.settings.add_recent_archive(path.clone());
+        self.mark_settings_dirty();
+        
         let (tx, rx) = channel();
         self.extract.scan_rx = Some(rx);
         thread::spawn(move || {
@@ -453,6 +457,10 @@ impl App {
         if let Some(path) = dialog.pick_folder() {
             self.extract.output = path.to_string_lossy().into_owned();
             self.extract.refresh_space();
+            
+            // Track recent output directory
+            self.settings.add_recent_output_dir(path);
+            self.mark_settings_dirty();
         }
     }
 
@@ -461,8 +469,12 @@ impl App {
         if !self.create.output_touched || self.create.output.is_empty() {
             self.create.output = create::auto_output(&path).to_string_lossy().into_owned();
         }
-        self.create.input = Some(path);
+        self.create.input = Some(path.clone());
         self.create.error = None;
+        
+        // Track recent files
+        self.settings.add_recent_create_input(path);
+        self.mark_settings_dirty();
     }
 
     fn start_extract(&mut self) {
@@ -566,7 +578,7 @@ impl App {
             inputs: vec![input],
             password,
             aes: self.create.aes,
-            method: self.create.method.compression(),
+            method: self.create.method.to_zip_method(),
             level: None,
             force: self.create.force,
             quiet: true,
@@ -769,23 +781,92 @@ impl App {
         self.poll(ctx);
         self.handle_drops(ctx);
         self.shortcuts(ctx);
+        self.show_shortcuts_help(ctx);
+
+        // Periodic settings save (every 30 seconds)
+        if self.pending_settings_save && self.frames % 1800 == 0 {
+            self.save_settings();
+        }
+
+        // Update checker
+        let checker = self.update_checker.take();
+        if let Some(mut checker) = checker {
+            if let Some(result) = checker.poll() {
+                match result {
+                    UpdateCheckResult::Available { version: _, url: _, notes: _ } => {
+                        self.show_update_available = true;
+                        self.settings.last_update_check = Some(chrono::Utc::now().to_rfc3339());
+                        self.pending_settings_save = true;
+                        // Store update info for display - create a fresh checker
+                        checker = UpdateChecker {
+                            rx: None,
+                            last_check: Some(std::time::Instant::now()),
+                            checking: false,
+                        };
+                    }
+                    UpdateCheckResult::UpToDate => {
+                        self.settings.last_update_check = Some(chrono::Utc::now().to_rfc3339());
+                        self.pending_settings_save = true;
+                    }
+                    UpdateCheckResult::Error(e) => {
+                        log::warn!("Update check failed: {}", e);
+                    }
+                }
+            }
+            // Periodic check
+            if checker.should_check(self.settings.last_update_check.as_ref()) {
+                checker.check_now();
+            }
+            self.update_checker = Some(checker);
+        }
 
         self.sidebar(ctx);
         self.main(ctx);
         self.screenshot(ctx);
+
+        // Save window state on close
+        if ctx.input(|i| i.viewport().close_requested()) {
+            self.save_window_state(ctx);
+            self.save_settings();
+        }
+    }
+
+    fn save_window_state(&mut self, _ctx: &egui::Context) {
+        // eframe doesn't expose a simple way to get current window size from here
+        // The size is persisted via the viewport builder on startup
+        // We could use a custom viewport handler, but for now this is a no-op
+    }
+
+    fn save_settings(&mut self) {
+        self.settings.save();
+        self.pending_settings_save = false;
+    }
+
+    fn mark_settings_dirty(&mut self) {
+        self.pending_settings_save = true;
     }
 
     fn shortcuts(&mut self, ctx: &egui::Context) {
         let typing = ctx.memory(|memory| memory.focused().is_some());
-        let (open, enter, escape) = ctx.input(|input| {
+        let (open, settings, quit, enter, escape) = ctx.input(|input| {
             (
                 input.modifiers.command && input.key_pressed(egui::Key::O),
+                input.modifiers.command && input.key_pressed(egui::Key::S),
+                input.modifiers.command && input.key_pressed(egui::Key::Q),
                 input.key_pressed(egui::Key::Enter),
                 input.key_pressed(egui::Key::Escape),
             )
         });
         if open {
             self.pick_archive();
+            return;
+        }
+        if settings {
+            self.view = View::Settings;
+            return;
+        }
+        if quit {
+            ctx.send_viewport_cmd(egui::ViewportCommand::Close);
             return;
         }
         if typing {
@@ -806,7 +887,52 @@ impl App {
                     self.start_create();
                 }
             }
+            View::Settings => {}
             View::About => {}
+        }
+    }
+
+    fn show_shortcuts_help(&mut self, ctx: &egui::Context) {
+        if ctx.input(|i| i.key_pressed(egui::Key::F1) || (i.modifiers.command && i.key_pressed(egui::Key::Slash))) {
+            self.show_shortcuts_help = true;
+        }
+        if self.show_shortcuts_help {
+            egui::Window::new("Keyboard Shortcuts")
+                .collapsible(false)
+                .resizable(false)
+                .anchor(egui::Align2::CENTER_CENTER, Vec2::ZERO)
+                .show(ctx, |ui| {
+                    ui.set_width(400.0);
+                    ui.vertical_centered(|ui| {
+                        ui.label(RichText::new("Keyboard Shortcuts").size(18.0).strong());
+                        ui.add_space(16.0);
+                    });
+                    let shortcuts = [
+                        ("Ctrl+O", "Open archive"),
+                        ("Ctrl+N", "New archive (Create view)"),
+                        ("Enter", "Start extract / create"),
+                        ("Escape", "Cancel operation"),
+                        ("F1 / Ctrl+/", "Show this help"),
+                        ("Ctrl+S", "Open settings"),
+                        ("Ctrl+Q", "Quit"),
+                        ("Drag & Drop", "Drop archive or folder"),
+                    ];
+                    for (key, desc) in shortcuts {
+                        ui.horizontal(|ui| {
+                            ui.add_space(20.0);
+                            theme::kbd(ui, key, 80.0);
+                            ui.add_space(12.0);
+                            ui.label(RichText::new(desc).size(13.0).color(theme::TEXT));
+                        });
+                        ui.add_space(4.0);
+                    }
+                    ui.add_space(16.0);
+                    ui.vertical_centered(|ui| {
+                        if theme::primary_button(ui, "Close", 100.0).clicked() {
+                            self.show_shortcuts_help = false;
+                        }
+                    });
+                });
         }
     }
 
@@ -884,9 +1010,16 @@ impl App {
                 if self.nav_item(ui, View::Create, Icon::Create, "Create") {
                     self.view = View::Create;
                 }
+                if self.nav_item(ui, View::Settings, Icon::Settings, "Settings") {
+                    self.view = View::Settings;
+                }
                 if self.nav_item(ui, View::About, Icon::About, "About") {
                     self.view = View::About;
                 }
+
+                // Recent files section
+                ui.add_space(16.0);
+                self.recent_files_section(ui);
 
                 let remaining = ui.available_height() - 128.0;
                 if remaining > 0.0 {
@@ -1007,6 +1140,39 @@ impl App {
         response.clicked()
     }
 
+    fn recent_files_section(&mut self, ui: &mut Ui) {
+        let recent = self.settings.get_recent_archives();
+        if recent.is_empty() {
+            return;
+        }
+        theme::section(ui, "Recent");
+        ui.add_space(4.0);
+        for path in recent.iter().take(5) {
+            let name = path.file_name()
+                .map(|n| n.to_string_lossy().to_string())
+                .unwrap_or_else(|| path.display().to_string());
+            let truncated = if name.len() > 30 {
+                format!("{}…", &name[..27])
+            } else {
+                name
+            };
+            let response = ui.add(
+                egui::Button::new(RichText::new(truncated).size(12.0).color(theme::MUTED))
+                    .fill(Color32::TRANSPARENT)
+                    .stroke(Stroke::NONE)
+                    .min_size(Vec2::new(ui.available_width(), 28.0))
+                    .corner_radius(CornerRadius::same(6))
+            ).on_hover_text(path.display().to_string());
+            if response.clicked() {
+                self.load_archive(path.clone());
+            }
+            if response.hovered() {
+                ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+            }
+        }
+        ui.add_space(8.0);
+    }
+
     fn main(&mut self, ctx: &egui::Context) {
         egui::CentralPanel::default()
             .frame(
@@ -1017,6 +1183,7 @@ impl App {
             .show(ctx, |ui| match self.view {
                 View::Extract => self.extract_view(ui),
                 View::Create => self.create_view(ui),
+                View::Settings => self.settings_view(ui),
                 View::About => self.about_view(ui),
             });
 
@@ -2234,11 +2401,11 @@ impl App {
                     theme::section(ui, "Compression");
                     ui.add_space(4.0);
                     ui.horizontal_wrapped(|ui| {
-                        for method in Method::ALL {
-                            if theme::chip(ui, self.create.method == method, method.label())
+                        for method in CompressionMethodSetting::all() {
+                            if theme::chip(ui, self.create.method == *method, method.label())
                                 .clicked()
                             {
-                                self.create.method = method;
+                                self.create.method = *method;
                             }
                         }
                     });
@@ -2812,6 +2979,235 @@ impl App {
                 ui.add_space(8.0);
             });
     }
+
+    fn settings_view(&mut self, ui: &mut Ui) {
+        self.header(
+            ui,
+            "Settings",
+            "Configure DelSpcZip behavior and appearance.",
+        );
+        ui.add_space(16.0);
+        ScrollArea::vertical()
+            .auto_shrink([false, false])
+            .show(ui, |ui| {
+                // General settings
+                theme::card().show(ui, |ui| {
+                    inner_card(ui);
+                    theme::section(ui, "General");
+                    ui.add_space(8.0);
+                    theme::switch_row(
+                        ui,
+                        &mut self.settings.confirm_overwrite,
+                        "Confirm before overwriting",
+                        "Ask before replacing existing files during extraction",
+                    );
+                    ui.add_space(4.0);
+                    theme::switch_row(
+                        ui,
+                        &mut self.settings.auto_open_output,
+                        "Open output folder after extraction",
+                        "Automatically open the destination folder when extraction completes",
+                    );
+                    ui.add_space(4.0);
+                    theme::switch_row(
+                        ui,
+                        &mut self.settings.check_updates_on_startup,
+                        "Check for updates on startup",
+                        "Automatically check GitHub for new releases when the app starts",
+                    );
+                    ui.add_space(4.0);
+                    ui.horizontal(|ui| {
+                        ui.label(RichText::new("Log level").size(13.0).color(theme::TEXT));
+                        ui.add_space(8.0);
+                        egui::ComboBox::from_label("")
+                            .selected_text(format!("{:?}", self.settings.log_level))
+                            .show_ui(ui, |ui| {
+                                for level in [
+                                    crate::settings::LogLevel::Error,
+                                    crate::settings::LogLevel::Warn,
+                                    crate::settings::LogLevel::Info,
+                                    crate::settings::LogLevel::Debug,
+                                    crate::settings::LogLevel::Trace,
+                                ] {
+                                    ui.selectable_value(
+                                        &mut self.settings.log_level,
+                                        level,
+                                        format!("{:?}", level),
+                                    );
+                                }
+                            });
+                    });
+                    ui.add_space(4.0);
+                    if theme::switch_row(
+                        ui,
+                        &mut self.settings.enable_experimental,
+                        "Enable experimental features",
+                        "Enable features that are not yet fully tested",
+                    ) {
+                        self.mark_settings_dirty();
+                    }
+                });
+                ui.add_space(12.0);
+
+                // Appearance settings
+                theme::card().show(ui, |ui| {
+                    inner_card(ui);
+                    theme::section(ui, "Appearance");
+                    ui.add_space(8.0);
+                    ui.horizontal(|ui| {
+                        ui.label(RichText::new("Theme").size(13.0).color(theme::TEXT));
+                        ui.add_space(8.0);
+                        egui::ComboBox::from_label("")
+                            .selected_text(format!("{:?}", self.settings.theme_mode))
+                            .show_ui(ui, |ui| {
+                                for mode in [
+                                    crate::settings::ThemeMode::System,
+                                    crate::settings::ThemeMode::Dark,
+                                    crate::settings::ThemeMode::Light,
+                                ] {
+                                    ui.selectable_value(
+                                        &mut self.settings.theme_mode,
+                                        mode,
+                                        format!("{:?}", mode),
+                                    );
+                                }
+                            });
+                    });
+                    ui.add_space(4.0);
+                    ui.label(RichText::new("Light theme and custom accent colors coming soon").size(11.0).color(theme::FAINT));
+                });
+                ui.add_space(12.0);
+
+                // Extraction defaults
+                theme::card().show(ui, |ui| {
+                    inner_card(ui);
+                    theme::section(ui, "Extraction Defaults");
+                    ui.add_space(8.0);
+                    theme::switch_row(
+                        ui,
+                        &mut self.settings.default_reclaim,
+                        "Release space by default",
+                        "Free disk space as files are extracted (requires NTFS/ReFS/APFS/ext4)",
+                    );
+                    ui.add_space(4.0);
+                    theme::switch_row(
+                        ui,
+                        &mut self.settings.default_force,
+                        "Overwrite existing files by default",
+                        "Skip the confirmation prompt when files already exist",
+                    );
+                    ui.add_space(4.0);
+                    theme::switch_row(
+                        ui,
+                        &mut self.settings.default_ignore_space,
+                        "Ignore space checks by default",
+                        "Start extraction even if the space check fails",
+                    );
+                    ui.add_space(4.0);
+                    ui.horizontal(|ui| {
+                        ui.label(RichText::new("Default threads").size(13.0).color(theme::TEXT));
+                        ui.add_space(8.0);
+                        let jobs = if self.settings.default_jobs == 0 {
+                            default_jobs()
+                        } else {
+                            self.settings.default_jobs
+                        };
+                        let mut job_count = jobs;
+                        ui.add(egui::DragValue::new(&mut job_count).range(1..=16).speed(1.0).suffix(" threads"));
+                        if job_count != self.settings.default_jobs {
+                            self.settings.default_jobs = if job_count == default_jobs() { 0 } else { job_count };
+                            self.mark_settings_dirty();
+                        }
+                    });
+                });
+                ui.add_space(12.0);
+
+                // Creation defaults
+                theme::card().show(ui, |ui| {
+                    inner_card(ui);
+                    theme::section(ui, "Creation Defaults");
+                    ui.add_space(8.0);
+                    ui.horizontal(|ui| {
+                        ui.label(RichText::new("Compression method").size(13.0).color(theme::TEXT));
+                        ui.add_space(8.0);
+                        egui::ComboBox::from_label("")
+                            .selected_text(self.settings.default_compression.label())
+                            .show_ui(ui, |ui| {
+                                for method in CompressionMethodSetting::all() {
+                                    ui.selectable_value(
+                                        &mut self.settings.default_compression,
+                                        *method,
+                                        method.label(),
+                                    );
+                                }
+                            });
+                    });
+                    ui.add_space(4.0);
+                    theme::switch_row(
+                        ui,
+                        &mut self.settings.default_aes,
+                        "Use AES-256 encryption by default",
+                        "Stronger encryption than legacy ZipCrypto",
+                    );
+                    ui.add_space(4.0);
+                    theme::switch_row(
+                        ui,
+                        &mut self.settings.default_protect,
+                        "Password-protect new archives by default",
+                        "Prompt for a password when creating new archives",
+                    );
+                });
+                ui.add_space(12.0);
+
+                // About/Version info
+                theme::flat_card().show(ui, |ui| {
+                    theme::section(ui, "About");
+                    ui.add_space(4.0);
+                    ui.horizontal(|ui| {
+                        ui.label(RichText::new("Version").size(12.0).color(theme::MUTED));
+                        ui.add_space(8.0);
+                        ui.label(RichText::new(format!("v{}", env!("CARGO_PKG_VERSION"))).size(12.0).strong());
+                    });
+                    ui.add_space(4.0);
+                    ui.horizontal(|ui| {
+                        ui.label(RichText::new("Built with").size(12.0).color(theme::MUTED));
+                        ui.add_space(8.0);
+                        ui.hyperlink_to(
+                            RichText::new("Rust").size(12.0).color(theme::ACCENT_TEXT),
+                            "https://www.rust-lang.org/",
+                        );
+                        ui.label(RichText::new("·").size(12.0).color(theme::FAINT));
+                        ui.hyperlink_to(
+                            RichText::new("egui").size(12.0).color(theme::ACCENT_TEXT),
+                            "https://github.com/emilk/egui",
+                        );
+                        ui.label(RichText::new("·").size(12.0).color(theme::FAINT));
+                        ui.hyperlink_to(
+                            RichText::new("zip-rs").size(12.0).color(theme::ACCENT_TEXT),
+                            "https://github.com/zip-rs/zip2",
+                        );
+                    });
+                });
+                ui.add_space(12.0);
+
+                // Data management
+                theme::card().show(ui, |ui| {
+                    inner_card(ui);
+                    theme::section(ui, "Data");
+                    ui.add_space(8.0);
+                    if ui.button(RichText::new("Open settings folder").size(13.0)).clicked() {
+                        if let Some(dir) = crate::settings::settings_dir() {
+                            let _ = std::process::Command::new("explorer").arg(dir).spawn();
+                        }
+                    }
+                    ui.add_space(4.0);
+                    if ui.button(RichText::new("Reset all settings to defaults").size(13.0).color(theme::RED)).clicked() {
+                        self.settings = crate::settings::Settings::default();
+                        self.mark_settings_dirty();
+                    }
+                });
+            });
+    }
 }
 
 impl eframe::App for App {
@@ -2820,15 +3216,8 @@ impl eframe::App for App {
     }
 }
 
-fn method_hint(method: Method) -> &'static str {
-    match method {
-        Method::Store => "No compression: fastest to unpack, largest file.",
-        Method::Deflate => "The everyday choice; readable by every zip tool.",
-        Method::Bzip2 => "Smaller than deflate for text; slower.",
-        Method::Zstd => "Fast and compact; needs a recent unzip tool.",
-        Method::Xz => "Smallest output, slowest to write and read.",
-        Method::Ppmd => "Strong on source and text; rarely used elsewhere.",
-    }
+fn method_hint(method: CompressionMethodSetting) -> &'static str {
+    method.hint()
 }
 
 /// Soft fade at the bottom of a scrolling page so a half-cut row reads as

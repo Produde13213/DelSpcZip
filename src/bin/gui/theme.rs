@@ -578,6 +578,27 @@ pub fn icon(painter: &Painter, rect: Rect, kind: Icon, color: Color32) {
                 stroke,
             );
         }
+        Icon::Settings => {
+            // Gear/cog icon
+            let center = r.center();
+            let outer_r = 8.5;
+            let inner_r = 4.0;
+            let teeth = 8;
+            for i in 0..teeth {
+                let angle = (i as f32 / teeth as f32) * 2.0 * std::f32::consts::PI;
+                let outer = Pos2::new(
+                    center.x + outer_r * angle.cos(),
+                    center.y + outer_r * angle.sin(),
+                );
+                let inner = Pos2::new(
+                    center.x + inner_r * angle.cos(),
+                    center.y + inner_r * angle.sin(),
+                );
+                painter.line_segment([outer, inner], stroke);
+            }
+            painter.circle_stroke(center, inner_r, stroke);
+            painter.circle_filled(center, 2.0, color);
+        }
         Icon::Lock => {
             let body = Rect::from_min_max(
                 Pos2::new(r.center().x - 5.0, r.center().y - 1.0),
@@ -648,6 +669,7 @@ pub fn icon(painter: &Painter, rect: Rect, kind: Icon, color: Color32) {
 pub enum Icon {
     Extract,
     Create,
+    Settings,
     About,
     Lock,
     Archive,
