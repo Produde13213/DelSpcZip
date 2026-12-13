@@ -6,6 +6,10 @@ mod app;
 mod theme;
 mod settings;
 mod update;
+mod smart_extract;
+mod hashing;
+mod batch_queue;
+mod archive_browser;
 
 use std::path::PathBuf;
 use crate::settings::Settings;

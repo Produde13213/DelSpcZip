@@ -26,6 +26,8 @@ pub struct Settings {
     pub default_jobs: usize,
     pub default_force: bool,
     pub default_ignore_space: bool,
+    pub smart_extract_mode: SmartExtractMode,
+    pub open_folder_after_extract: bool,
 
     // Creation defaults
     pub default_create_output: Option<PathBuf>,
@@ -63,6 +65,8 @@ impl Default for Settings {
             default_jobs: 0, // 0 = auto
             default_force: false,
             default_ignore_space: false,
+            smart_extract_mode: SmartExtractMode::Always,
+            open_folder_after_extract: true,
             default_create_output: None,
             default_compression: CompressionMethodSetting::Deflate,
             default_aes: true,
@@ -98,6 +102,46 @@ pub enum CompressionMethodSetting {
     Zstd,
     Xz,
     Ppmd,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum SmartExtractMode {
+    Always,
+    SingleRootOnly,
+    Never,
+}
+
+impl Default for SmartExtractMode {
+    fn default() -> Self {
+        SmartExtractMode::Always
+    }
+}
+
+impl SmartExtractMode {
+    pub fn all() -> &'static [SmartExtractMode] {
+        &[
+            SmartExtractMode::Always,
+            SmartExtractMode::SingleRootOnly,
+            SmartExtractMode::Never,
+        ]
+    }
+    
+    pub fn label(self) -> &'static str {
+        match self {
+            SmartExtractMode::Always => "Always (recommended)",
+            SmartExtractMode::SingleRootOnly => "Only for single-root archives",
+            SmartExtractMode::Never => "Never (traditional)",
+        }
+    }
+    
+    pub fn hint(self) -> &'static str {
+        match self {
+            SmartExtractMode::Always => "Automatically organize extracted files: single files/folders go directly, multiple items get a folder",
+            SmartExtractMode::SingleRootOnly => "Only apply smart extraction when archive has a single root item",
+            SmartExtractMode::Never => "Always extract into a folder named after the archive",
+        }
+    }
 }
 
 impl CompressionMethodSetting {

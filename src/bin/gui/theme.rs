@@ -578,6 +578,33 @@ pub fn icon(painter: &Painter, rect: Rect, kind: Icon, color: Color32) {
                 stroke,
             );
         }
+        Icon::Browse => {
+            // Folder with magnifying glass - browse/search
+            let center = r.center();
+            let folder = Rect::from_min_max(
+                Pos2::new(center.x - 7.0, center.y - 2.0),
+                Pos2::new(center.x + 7.0, center.y + 6.0),
+            );
+            painter.rect_stroke(folder, CornerRadius::same(2), stroke, StrokeKind::Inside);
+            // Folder tab
+            painter.line_segment(
+                [
+                    Pos2::new(folder.left(), folder.top() + 2.0),
+                    Pos2::new(folder.left() + 5.0, folder.top() + 2.0),
+                ],
+                stroke,
+            );
+            // Magnifying glass
+            let glass_center = Pos2::new(center.x + 5.0, center.y + 5.0);
+            painter.circle_stroke(glass_center, 3.0, stroke);
+            painter.line_segment(
+                [
+                    Pos2::new(glass_center.x + 2.1, glass_center.y + 2.1),
+                    Pos2::new(glass_center.x + 4.0, glass_center.y + 4.0),
+                ],
+                stroke,
+            );
+        }
         Icon::Settings => {
             // Gear/cog icon
             let center = r.center();
@@ -669,6 +696,7 @@ pub fn icon(painter: &Painter, rect: Rect, kind: Icon, color: Color32) {
 pub enum Icon {
     Extract,
     Create,
+    Browse,
     Settings,
     About,
     Lock,

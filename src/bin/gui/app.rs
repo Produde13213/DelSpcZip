@@ -1,4 +1,4 @@
-//! The DelSpcZip desktop window: extract with live space release, or build an archive.
+﻿//! The DelSpcZip desktop window: extract with live space release, or build an archive.
 
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -14,13 +14,14 @@ use delspczip::extract::{self, ExtractEvent, ExtractListener, ExtractOptions, Ex
 use delspczip::ui as fmt;
 use eframe::egui::{
     self, Align, Align2, Button, Color32, CornerRadius, DragValue, FontId, Frame, Label, Layout,
-    Margin, RichText, ScrollArea, Sense, Stroke, TextEdit, TextStyle, Ui, Vec2,
+    Margin, Pos2, RichText, ScrollArea, Sense, Stroke, TextEdit, TextStyle, Ui, Vec2,
 };
 use zip::CompressionMethod;
 
 use crate::theme::{self, Icon};
-use crate::settings::{Settings, CompressionMethodSetting};
+use crate::settings::{Settings, CompressionMethodSetting, SmartExtractMode};
 use crate::update::{UpdateChecker, UpdateCheckResult};
+use crate::smart_extract::{ArchiveRootStructure, SmartExtractMode as SmartExtractModeInternal};
 
 const SIDEBAR_W: f32 = 232.0;
 
@@ -28,6 +29,7 @@ const SIDEBAR_W: f32 = 232.0;
 enum View {
     Extract,
     Create,
+    Browse,
     Settings,
     About,
 }
@@ -490,11 +492,39 @@ impl App {
             self.extract.focus_password = true;
             return;
         }
-        let output = self.extract.output_path();
-        if output.as_os_str().is_empty() {
+        
+        // Determine output path with smart extraction
+        let base_output = self.extract.output_path();
+        if base_output.as_os_str().is_empty() {
             self.extract.error = Some("Choose an output folder first.".into());
             return;
         }
+        
+        let output = if self.settings.smart_extract_mode != SmartExtractMode::Never {
+            // Use smart extraction to determine the actual output path
+            let scan = archive::scan(&archive).ok();
+            if let Some(scan) = scan {
+                let structure = ArchiveRootStructure::from_scan(&scan);
+                // Only apply smart extraction if mode is Always or (SingleRootOnly and single root)
+                let should_smart = match self.settings.smart_extract_mode {
+                    SmartExtractMode::Always => true,
+                    SmartExtractMode::SingleRootOnly => {
+                        matches!(structure, ArchiveRootStructure::SingleFile(_) | ArchiveRootStructure::SingleDirectory(_))
+                    }
+                    SmartExtractMode::Never => false,
+                };
+                if should_smart {
+                    structure.smart_destination(&archive, &base_output)
+                } else {
+                    base_output
+                }
+            } else {
+                base_output
+            }
+        } else {
+            base_output
+        };
+        
         let password = if self.extract.password.is_empty() {
             None
         } else {
@@ -888,6 +918,7 @@ impl App {
                 }
             }
             View::Settings => {}
+            View::Browse => {}
             View::About => {}
         }
     }
@@ -1009,6 +1040,9 @@ impl App {
                 }
                 if self.nav_item(ui, View::Create, Icon::Create, "Create") {
                     self.view = View::Create;
+                }
+                if self.nav_item(ui, View::Browse, Icon::Browse, "Browse") {
+                    self.view = View::Browse;
                 }
                 if self.nav_item(ui, View::Settings, Icon::Settings, "Settings") {
                     self.view = View::Settings;
@@ -1152,7 +1186,7 @@ impl App {
                 .map(|n| n.to_string_lossy().to_string())
                 .unwrap_or_else(|| path.display().to_string());
             let truncated = if name.len() > 30 {
-                format!("{}…", &name[..27])
+                format!("{}â€¦", &name[..27])
             } else {
                 name
             };
@@ -1183,6 +1217,7 @@ impl App {
             .show(ctx, |ui| match self.view {
                 View::Extract => self.extract_view(ui),
                 View::Create => self.create_view(ui),
+                View::Browse => self.browse_view(ui),
                 View::Settings => self.settings_view(ui),
                 View::About => self.about_view(ui),
             });
@@ -1393,29 +1428,56 @@ impl App {
     }
 
     fn extract_detail(&mut self, ui: &mut Ui) {
-        let Some(loaded) = self.extract.loaded() else {
-            return;
+        // Extract all needed data from loaded to avoid borrow issues in closures
+        let (name, parent, len, total, files, dirs, encrypted, aes, unsafe_paths, largest, rows, more, archive_path, smart_extract_desc) = {
+            let Some(loaded) = self.extract.loaded() else {
+                return;
+            };
+            let name = loaded
+                .path
+                .file_name()
+                .map(|name| name.to_string_lossy().into_owned())
+                .unwrap_or_else(|| loaded.path.display().to_string());
+            let parent = loaded
+                .path
+                .parent()
+                .map(|path| path.display().to_string())
+                .unwrap_or_default();
+            let len = loaded.len;
+            let total = loaded.total;
+            let files = loaded.files;
+            let dirs = loaded.dirs;
+            let encrypted = loaded.encrypted;
+            let aes = loaded.aes;
+            let unsafe_paths = loaded.unsafe_paths;
+            let largest = loaded.largest.clone();
+            let rows: Vec<Row> = loaded.rows.clone();
+            let more = loaded.more;
+            let archive_path = loaded.path.clone();
+            
+            // Compute smart extraction description
+            let smart_extract_desc = if self.settings.smart_extract_mode != SmartExtractMode::Never {
+                archive::scan(&archive_path).ok().and_then(|scan| {
+                    let structure = ArchiveRootStructure::from_scan(&scan);
+                    let should_smart = match self.settings.smart_extract_mode {
+                        SmartExtractMode::Always => true,
+                        SmartExtractMode::SingleRootOnly => {
+                            matches!(structure, ArchiveRootStructure::SingleFile(_) | ArchiveRootStructure::SingleDirectory(_))
+                        }
+                        SmartExtractMode::Never => false,
+                    };
+                    if should_smart {
+                        Some(structure.description())
+                    } else {
+                        None
+                    }
+                })
+            } else {
+                None
+            };
+            
+            (name, parent, len, total, files, dirs, encrypted, aes, unsafe_paths, largest, rows, more, archive_path, smart_extract_desc)
         };
-        let name = loaded
-            .path
-            .file_name()
-            .map(|name| name.to_string_lossy().into_owned())
-            .unwrap_or_else(|| loaded.path.display().to_string());
-        let parent = loaded
-            .path
-            .parent()
-            .map(|path| path.display().to_string())
-            .unwrap_or_default();
-        let len = loaded.len;
-        let total = loaded.total;
-        let files = loaded.files;
-        let dirs = loaded.dirs;
-        let encrypted = loaded.encrypted;
-        let aes = loaded.aes;
-        let unsafe_paths = loaded.unsafe_paths;
-        let largest = loaded.largest.clone();
-        let rows: Vec<Row> = loaded.rows.clone();
-        let more = loaded.more;
 
         let mut change = false;
         let mut browse = false;
@@ -1611,6 +1673,21 @@ impl App {
                 });
                 ui.add_space(12.0);
 
+                // Smart extraction preview - use pre-computed description
+                if let Some(desc) = smart_extract_desc {
+                    theme::flat_card().show(ui, |ui| {
+                        ui.horizontal(|ui| {
+                            theme::icon(ui.painter(), egui::Rect::from_min_size(ui.cursor().min + Vec2::new(0.0, 2.0), Vec2::splat(16.0)), Icon::Extract, theme::GREEN);
+                            ui.add_space(8.0);
+                            ui.vertical(|ui| {
+                                ui.label(RichText::new("Smart extraction").size(12.0).strong().color(theme::GREEN));
+                                ui.label(RichText::new(desc).size(11.0).color(theme::MUTED));
+                            });
+                        });
+                    });
+                    ui.add_space(8.0);
+                }
+
                 theme::card().show(ui, |ui| {
                     ui.horizontal(|ui| {
                         theme::section(ui, "Contents");
@@ -1691,6 +1768,32 @@ impl App {
                                 .size(11.0)
                                 .color(theme::FAINT),
                         );
+                    });
+                    ui.add_space(8.0);
+                    ui.horizontal(|ui| {
+                        ui.label(RichText::new("Smart extraction").size(12.5).color(theme::MUTED));
+                        ui.add_space(8.0);
+                        egui::ComboBox::from_label("")
+                            .selected_text(self.settings.smart_extract_mode.label())
+                            .show_ui(ui, |ui| {
+                                for mode in SmartExtractMode::all() {
+                                    ui.selectable_value(
+                                        &mut self.settings.smart_extract_mode,
+                                        *mode,
+                                        mode.label(),
+                                    );
+                                }
+                            });
+                    });
+                    ui.add_space(2.0);
+                    ui.horizontal(|ui| {
+                        ui.label(RichText::new("Open folder after extract").size(12.5).color(theme::MUTED));
+                        ui.add_space(8.0);
+                        let mut open_after = self.settings.open_folder_after_extract;
+                        if ui.checkbox(&mut open_after, "").changed() {
+                            self.settings.open_folder_after_extract = open_after;
+                            self.mark_settings_dirty();
+                        }
                     });
                     if unsafe_paths > 0 {
                         ui.add_space(6.0);
@@ -1923,15 +2026,16 @@ impl App {
         let bytes = report.bytes;
         let reclaimed = report.reclaimed;
         let elapsed = report.elapsed;
-        let output = self
-            .extract
-            .last_output
-            .clone()
-            .unwrap_or_default()
-            .display()
-            .to_string();
+        let output_path = self.extract.last_output.clone().unwrap_or_default();
+        let output = output_path.display().to_string();
         let mut again = false;
         let mut open = false;
+        
+        // Auto-open if setting is enabled
+        if self.settings.open_folder_after_extract && !open {
+            open_in_explorer(&output_path);
+        }
+        
         theme::card().show(ui, |ui| {
             ui.vertical_centered(|ui| {
                 ui.add_space(10.0);
@@ -2018,7 +2122,7 @@ impl App {
             });
         });
         if open {
-            open_in_explorer(&self.extract.last_output.clone().unwrap_or_default());
+            open_in_explorer(&output_path);
         }
         if again {
             self.extract.reset();
@@ -2154,6 +2258,236 @@ impl App {
             self.extract.reset();
             self.extract.scan = ScanState::Empty;
         }
+    }
+    
+    // Archive browser view
+    fn browse_view(&mut self, ui: &mut Ui) {
+        self.header(
+            ui,
+            "Browse Archive",
+            "Explore archive contents like a file manager. Double-click to extract individual files.",
+        );
+        ui.add_space(16.0);
+        
+        // Check if we have a loaded archive
+        let Some(loaded) = self.extract.loaded() else {
+            theme::card().show(ui, |ui| {
+                ui.vertical_centered(|ui| {
+                    ui.add_space(40.0);
+                    theme::icon(ui.painter(), egui::Rect::from_min_size(ui.cursor().min, Vec2::splat(64.0)), Icon::Archive, theme::MUTED);
+                    ui.add_space(16.0);
+                    ui.label(RichText::new("No archive loaded").size(20.0).strong().color(theme::TEXT));
+                    ui.add_space(8.0);
+                    ui.label(RichText::new("Load an archive from the Extract tab or drag & drop a .zip file here").size(13.0).color(theme::MUTED));
+                    ui.add_space(24.0);
+                    if theme::primary_button(ui, "Open Archive", 200.0).clicked() {
+                        self.pick_archive();
+                    }
+                    ui.add_space(40.0);
+                });
+            });
+            return;
+        };
+        
+        // Scan the archive to get full entry list
+        let scan = match delspczip::archive::scan(&loaded.path) {
+            Ok(s) => s,
+            Err(e) => {
+                error_card(ui, &format!("Failed to read archive: {}", e));
+                return;
+            }
+        };
+        
+        // Build tree structure
+        let tree = crate::archive_browser::build_archive_tree(&scan);
+        let mut flat_entries = Vec::new();
+        crate::archive_browser::flatten_tree(&tree, 0, &mut flat_entries);
+        
+        // Search/filter state
+        let mut search_query = String::new();
+        ui.horizontal(|ui| {
+            ui.label(RichText::new("Search:").size(13.0).color(theme::MUTED));
+            ui.add_space(8.0);
+            let response = ui.add_sized(
+                [300.0, 34.0],
+                TextEdit::singleline(&mut search_query)
+                    .hint_text("Filter by name...")
+                    .font(TextStyle::Body)
+                    .margin(Margin::symmetric(10, 7)),
+            );
+            if response.changed() {
+                // Search will be applied below
+            }
+        });
+        ui.add_space(8.0);
+        
+        // Filter entries
+        let filtered_entries: Vec<(usize, &crate::archive_browser::ArchiveEntry)> = if search_query.is_empty() {
+            flat_entries
+        } else {
+            let mut temp = Vec::new();
+            for (depth, entry) in &flat_entries {
+                if entry.name.to_lowercase().contains(&search_query.to_lowercase()) {
+                    temp.push((*depth, *entry));
+                }
+            }
+            temp
+        };
+        
+        // Toolbar
+        ui.horizontal(|ui| {
+            ui.label(RichText::new(format!("{} items", filtered_entries.len())).size(11.0).color(theme::FAINT));
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                if theme::ghost_button(ui, "Extract All").clicked() {
+                    self.view = View::Extract;
+                }
+                ui.add_space(8.0);
+                if theme::ghost_button(ui, "Extract Selected").clicked() {
+                    // TODO: Implement selected extraction
+                }
+            });
+        });
+        ui.add_space(4.0);
+        
+        // File list
+        ScrollArea::vertical()
+            .auto_shrink([false, false])
+            .show(ui, |ui| {
+                theme::card().show(ui, |ui| {
+                    inner_card(ui);
+                    
+                    // Header row
+                    ui.horizontal(|ui| {
+                        ui.add_space(4.0);
+                        ui.label(RichText::new("Name").size(11.0).strong().color(theme::MUTED));
+                        ui.add_space(16.0);
+                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                            ui.label(RichText::new("Modified").size(11.0).strong().color(theme::MUTED));
+                            ui.add_space(16.0);
+                            ui.label(RichText::new("Size").size(11.0).strong().color(theme::MUTED));
+                            ui.add_space(16.0);
+                            ui.label(RichText::new("Packed").size(11.0).strong().color(theme::MUTED));
+                            ui.add_space(16.0);
+                            ui.label(RichText::new("Method").size(11.0).strong().color(theme::MUTED));
+                        });
+                    });
+                    ui.add_space(4.0);
+                    ui.painter().line_segment([
+                        ui.cursor().min,
+                        Pos2::new(ui.cursor().max.x, ui.cursor().min.y),
+                    ], Stroke::new(1.0, theme::BORDER_SOFT));
+                    ui.add_space(4.0);
+                    
+                    for (depth, entry) in &filtered_entries {
+                        let indent = *depth as f32 * 20.0;
+                        let row_height = 28.0;
+                        let (rect, response) = ui.allocate_exact_size(
+                            Vec2::new(ui.available_width(), row_height),
+                            Sense::click(),
+                        );
+                        
+                        if response.hovered() {
+                            ui.painter().rect_filled(rect, 0.0, theme::CARD_HOVER);
+                            ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+                        }
+                        
+                        if response.double_clicked() && !entry.is_dir {
+                            // Extract single file
+                            // TODO: Implement single file extraction
+                        }
+                        
+                        let painter = ui.painter();
+                        let text_y = rect.center().y;
+                        
+                        // Indentation
+                        let name_x = rect.left() + 4.0 + indent;
+                        
+                        // Icon
+                        let icon_color = if entry.is_dir { theme::AMBER } else { theme::MUTED };
+                        let icon = if entry.is_dir { Icon::Archive } else { Icon::Check };
+                        theme::icon(painter, egui::Rect::from_min_size(Pos2::new(name_x, text_y - 8.0), Vec2::splat(16.0)), icon, icon_color);
+                        
+                        // Name
+                        let name_text = if entry.is_dir { format!("📁 {}", entry.name) } else { entry.name.clone() };
+                        painter.text(
+                            Pos2::new(name_x + 20.0, text_y),
+                            Align2::LEFT_CENTER,
+                            name_text,
+                            FontId::proportional(12.0),
+                            if entry.is_dir { theme::TEXT } else { theme::MUTED },
+                        );
+                        
+                        // Modified
+                        if let Some(modified) = entry.modified {
+                            let datetime: chrono::DateTime<chrono::Local> = modified.into();
+                            painter.text(
+                                Pos2::new(rect.right() - 180.0, text_y),
+                                Align2::RIGHT_CENTER,
+                                datetime.format("%Y-%m-%d %H:%M").to_string(),
+                                FontId::proportional(11.0),
+                                theme::FAINT,
+                            );
+                        }
+                        
+                        // Size
+                        if !entry.is_dir {
+                            painter.text(
+                                Pos2::new(rect.right() - 110.0, text_y),
+                                Align2::RIGHT_CENTER,
+                                crate::archive_browser::format_size(entry.size),
+                                FontId::proportional(11.0),
+                                theme::MUTED,
+                            );
+                            
+                            // Packed size
+                            painter.text(
+                                Pos2::new(rect.right() - 60.0, text_y),
+                                Align2::RIGHT_CENTER,
+                                crate::archive_browser::format_size(entry.compressed_size),
+                                FontId::proportional(11.0),
+                                theme::FAINT,
+                            );
+                            
+                            // Method
+                            painter.text(
+                                Pos2::new(rect.right() - 10.0, text_y),
+                                Align2::RIGHT_CENTER,
+                                entry.method.clone(),
+                                FontId::proportional(10.0),
+                                theme::FAINT,
+                            );
+                        } else {
+                            // Directory - show total size
+                            let total_size = crate::archive_browser::get_dir_size(entry);
+                            if total_size > 0 {
+                                painter.text(
+                                    Pos2::new(rect.right() - 110.0, text_y),
+                                    Align2::RIGHT_CENTER,
+                                    crate::archive_browser::format_size(total_size),
+                                    FontId::proportional(11.0),
+                                    theme::FAINT,
+                                );
+                            }
+                        }
+                        
+                        // Separator line
+                        if response.hovered() || response.clicked() {
+                            painter.line_segment([
+                                Pos2::new(rect.left() + indent, rect.bottom()),
+                                Pos2::new(rect.right(), rect.bottom()),
+                            ], Stroke::new(1.0, theme::BORDER_SOFT));
+                        }
+                    }
+                    
+                    if filtered_entries.is_empty() {
+                        ui.vertical_centered(|ui| {
+                            ui.add_space(40.0);
+                            ui.label(RichText::new("No matching files found").size(14.0).color(theme::FAINT));
+                            ui.add_space(40.0);
+                        });
+                    }
+                });
+            });
     }
 }
 
@@ -3176,12 +3510,12 @@ impl App {
                             RichText::new("Rust").size(12.0).color(theme::ACCENT_TEXT),
                             "https://www.rust-lang.org/",
                         );
-                        ui.label(RichText::new("·").size(12.0).color(theme::FAINT));
+                        ui.label(RichText::new("Â·").size(12.0).color(theme::FAINT));
                         ui.hyperlink_to(
                             RichText::new("egui").size(12.0).color(theme::ACCENT_TEXT),
                             "https://github.com/emilk/egui",
                         );
-                        ui.label(RichText::new("·").size(12.0).color(theme::FAINT));
+                        ui.label(RichText::new("Â·").size(12.0).color(theme::FAINT));
                         ui.hyperlink_to(
                             RichText::new("zip-rs").size(12.0).color(theme::ACCENT_TEXT),
                             "https://github.com/zip-rs/zip2",
@@ -3207,12 +3541,6 @@ impl App {
                     }
                 });
             });
-    }
-}
-
-impl eframe::App for App {
-    fn update(&mut self, ctx: &egui::Context, frame: &mut eframe::Frame) {
-        App::update(self, ctx, frame);
     }
 }
 
@@ -3381,3 +3709,11 @@ fn open_in_explorer(path: &Path) {
         let _ = std::process::Command::new("open").arg(target).spawn();
     }
 }
+
+impl eframe::App for App {
+    fn update(&mut self, ctx: &egui::Context, frame: &mut eframe::Frame) {
+        App::update(self, ctx, frame);
+    }
+}
+
+
