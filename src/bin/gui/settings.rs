@@ -1,6 +1,6 @@
 //! Persistent settings for the GUI application.
 
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::collections::VecDeque;
 use serde::{Deserialize, Serialize};
 use directories::ProjectDirs;
@@ -93,10 +93,11 @@ pub enum ThemeMode {
     System,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(rename_all = "lowercase")]
 pub enum CompressionMethodSetting {
     Store,
+    #[default]
     Deflate,
     Bzip2,
     Zstd,
@@ -104,18 +105,13 @@ pub enum CompressionMethodSetting {
     Ppmd,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(rename_all = "lowercase")]
 pub enum SmartExtractMode {
+    #[default]
     Always,
     SingleRootOnly,
     Never,
-}
-
-impl Default for SmartExtractMode {
-    fn default() -> Self {
-        SmartExtractMode::Always
-    }
 }
 
 impl SmartExtractMode {
@@ -132,14 +128,6 @@ impl SmartExtractMode {
             SmartExtractMode::Always => "Always (recommended)",
             SmartExtractMode::SingleRootOnly => "Only for single-root archives",
             SmartExtractMode::Never => "Never (traditional)",
-        }
-    }
-    
-    pub fn hint(self) -> &'static str {
-        match self {
-            SmartExtractMode::Always => "Automatically organize extracted files: single files/folders go directly, multiple items get a folder",
-            SmartExtractMode::SingleRootOnly => "Only apply smart extraction when archive has a single root item",
-            SmartExtractMode::Never => "Always extract into a folder named after the archive",
         }
     }
 }
@@ -188,25 +176,14 @@ impl CompressionMethodSetting {
             CompressionMethodSetting::Ppmd => zip::CompressionMethod::Ppmd,
         }
     }
-
-    pub fn from_zip_method(method: zip::CompressionMethod) -> Self {
-        match method {
-            zip::CompressionMethod::Stored => CompressionMethodSetting::Store,
-            zip::CompressionMethod::Deflated => CompressionMethodSetting::Deflate,
-            zip::CompressionMethod::Bzip2 => CompressionMethodSetting::Bzip2,
-            zip::CompressionMethod::Zstd => CompressionMethodSetting::Zstd,
-            zip::CompressionMethod::Xz => CompressionMethodSetting::Xz,
-            zip::CompressionMethod::Ppmd => CompressionMethodSetting::Ppmd,
-            _ => CompressionMethodSetting::Deflate,
-        }
-    }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(rename_all = "lowercase")]
 pub enum LogLevel {
     Error,
     Warn,
+    #[default]
     Info,
     Debug,
     Trace,
@@ -269,24 +246,8 @@ impl Settings {
     pub fn get_recent_archives(&self) -> Vec<PathBuf> {
         self.recent_archives.iter().cloned().collect()
     }
-
-    pub fn get_recent_create_inputs(&self) -> Vec<PathBuf> {
-        self.recent_create_inputs.iter().cloned().collect()
-    }
-
-    pub fn get_recent_output_dirs(&self) -> Vec<PathBuf> {
-        self.recent_output_dirs.iter().cloned().collect()
-    }
 }
 
 pub fn settings_dir() -> Option<PathBuf> {
     ProjectDirs::from("com", "produde13213", "DelSpcZip").map(|d| d.config_dir().to_path_buf())
-}
-
-pub fn data_dir() -> Option<PathBuf> {
-    ProjectDirs::from("com", "produde13213", "DelSpcZip").map(|d| d.data_dir().to_path_buf())
-}
-
-pub fn cache_dir() -> Option<PathBuf> {
-    ProjectDirs::from("com", "produde13213", "DelSpcZip").map(|d| d.cache_dir().to_path_buf())
 }

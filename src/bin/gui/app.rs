@@ -21,7 +21,7 @@ use zip::CompressionMethod;
 use crate::theme::{self, Icon};
 use crate::settings::{Settings, CompressionMethodSetting, SmartExtractMode};
 use crate::update::{UpdateChecker, UpdateCheckResult};
-use crate::smart_extract::{ArchiveRootStructure, SmartExtractMode as SmartExtractModeInternal};
+use crate::smart_extract::ArchiveRootStructure;
 
 const SIDEBAR_W: f32 = 232.0;
 
@@ -814,7 +814,7 @@ impl App {
         self.show_shortcuts_help(ctx);
 
         // Periodic settings save (every 30 seconds)
-        if self.pending_settings_save && self.frames % 1800 == 0 {
+        if self.pending_settings_save && self.frames.is_multiple_of(1800) {
             self.save_settings();
         }
 
@@ -1429,7 +1429,7 @@ impl App {
 
     fn extract_detail(&mut self, ui: &mut Ui) {
         // Extract all needed data from loaded to avoid borrow issues in closures
-        let (name, parent, len, total, files, dirs, encrypted, aes, unsafe_paths, largest, rows, more, archive_path, smart_extract_desc) = {
+        let (name, parent, len, total, files, dirs, encrypted, aes, unsafe_paths, largest, rows, more, _archive_path, smart_extract_desc) = {
             let Some(loaded) = self.extract.loaded() else {
                 return;
             };
@@ -2375,7 +2375,7 @@ impl App {
                     ui.painter().line_segment([
                         ui.cursor().min,
                         Pos2::new(ui.cursor().max.x, ui.cursor().min.y),
-                    ], Stroke::new(1.0, theme::BORDER_SOFT));
+                    ], Stroke::new(1.0_f32, theme::BORDER_SOFT));
                     ui.add_space(4.0);
                     
                     for (depth, entry) in &filtered_entries {
@@ -2475,7 +2475,7 @@ impl App {
                             painter.line_segment([
                                 Pos2::new(rect.left() + indent, rect.bottom()),
                                 Pos2::new(rect.right(), rect.bottom()),
-                            ], Stroke::new(1.0, theme::BORDER_SOFT));
+                            ], Stroke::new(1.0_f32, theme::BORDER_SOFT));
                         }
                     }
                     

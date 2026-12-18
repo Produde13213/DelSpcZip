@@ -15,7 +15,6 @@ pub struct ArchiveEntry {
     pub encrypted: bool,
     pub modified: Option<std::time::SystemTime>,
     pub children: Vec<ArchiveEntry>,
-    pub parent: Option<PathBuf>,
 }
 
 impl ArchiveEntry {
@@ -30,11 +29,10 @@ impl ArchiveEntry {
             encrypted: false,
             modified: None,
             children: Vec::new(),
-            parent: None,
         }
     }
     
-    pub fn from_entry_info(entry: &EntryInfo, archive_path: &Path) -> Self {
+    pub fn from_entry_info(entry: &EntryInfo, _archive_path: &Path) -> Self {
         let mut e = Self::new(entry.name.clone(), PathBuf::from(&entry.name), entry.is_dir);
         e.size = entry.size;
         e.compressed_size = entry.compressed_size;
@@ -63,12 +61,13 @@ impl ArchiveEntry {
 
 /// Build a tree structure from flat archive entries
 pub fn build_archive_tree(scan: &ArchiveScan) -> ArchiveEntry {
-    let mut root = ArchiveEntry::new("".to_string(), PathBuf::from(""), true);
+    let root = ArchiveEntry::new("".to_string(), PathBuf::from(""), true);
     let mut path_map: HashMap<PathBuf, usize> = HashMap::new();
     path_map.insert(PathBuf::from(""), 0);
     
     // Sort entries by path depth (parents before children)
-    let mut sorted_entries: Vec<&EntryInfo> = scan.entries.iter().collect();
+    let sorted_entries: Vec<&EntryInfo> = scan.entries.iter().collect();
+    let mut sorted_entries = sorted_entries;
     sorted_entries.sort_by_key(|e| e.name.matches('/').count());
     
     let mut all_entries = vec![root];
@@ -114,29 +113,6 @@ pub fn flatten_tree<'a>(entry: &'a ArchiveEntry, depth: usize, result: &mut Vec<
             flatten_tree(child, depth + 1, result);
         }
     }
-}
-
-/// Search/filter entries
-pub fn filter_entries<'a>(entries: &'a [ArchiveEntry], query: &str) -> Vec<&'a ArchiveEntry> {
-    let query_lower = query.to_lowercase();
-    let mut results = Vec::new();
-    
-    fn search_recursive<'a>(entry: &'a ArchiveEntry, query: &str, results: &mut Vec<&'a ArchiveEntry>) {
-        if entry.name.to_lowercase().contains(query) {
-            results.push(entry);
-        }
-        if entry.is_dir {
-            for child in &entry.children {
-                search_recursive(child, query, results);
-            }
-        }
-    }
-    
-    for entry in entries {
-        search_recursive(entry, &query_lower, &mut results);
-    }
-    
-    results
 }
 
 /// Get total size of directory (recursive)
@@ -229,19 +205,5 @@ mod tests {
         assert_eq!(result[1].0, 1); // file1 depth 1
         assert_eq!(result[2].0, 1); // dir1 depth 1
         assert_eq!(result[3].0, 2); // file2 depth 2
-    }
-    
-    #[test]
-    fn test_filter_entries() {
-        let mut root = ArchiveEntry::new("root".to_string(), PathBuf::from("root"), true);
-        root.children.push(ArchiveEntry::new("test.txt".to_string(), PathBuf::from("test.txt"), false));
-        root.children.push(ArchiveEntry::new("other.log".to_string(), PathBuf::from("other.log"), false));
-        let mut dir = ArchiveEntry::new("subdir".to_string(), PathBuf::from("subdir"), true);
-        dir.children.push(ArchiveEntry::new("test2.txt".to_string(), PathBuf::from("subdir/test2.txt"), false));
-        root.children.push(dir);
-        
-        let entries = [root];
-        let results = filter_entries(&entries, "test");
-        assert_eq!(results.len(), 2); // test.txt and test2.txt
     }
 }

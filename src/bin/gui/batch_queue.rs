@@ -5,10 +5,9 @@ use std::sync::{Arc, Mutex};
 use std::collections::VecDeque;
 use crate::settings::{CompressionMethodSetting, Settings};
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum BatchOperationType {
     Extract,
-    Create,
 }
 
 #[derive(Debug, Clone)]
@@ -30,20 +29,12 @@ pub struct BatchOperation {
     pub total_bytes: u64,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum BatchStatus {
+    #[default]
     Pending,
     Running,
     Completed,
-    Failed,
-    Cancelled,
-    Skipped,
-}
-
-impl Default for BatchStatus {
-    fn default() -> Self {
-        BatchStatus::Pending
-    }
 }
 
 #[derive(Debug, Clone, Default)]

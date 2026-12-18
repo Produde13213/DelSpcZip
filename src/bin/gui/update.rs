@@ -1,16 +1,14 @@
 //! Automatic update checking for the GUI application.
 
 use std::time::{Duration, Instant};
-use std::sync::Arc;
 use std::thread;
-use std::sync::mpsc::{channel, Receiver, Sender};
+use std::sync::mpsc::{channel, Receiver};
 use serde::{Deserialize, Serialize};
 use semver::Version;
 
 const CURRENT_VERSION: &str = env!("CARGO_PKG_VERSION");
 const REPO_OWNER: &str = "Produde13213";
 const REPO_NAME: &str = "DelSpcZip";
-const UPDATE_CHECK_INTERVAL: Duration = Duration::from_secs(24 * 60 * 60); // 24 hours
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 struct GitHubRelease {
@@ -40,6 +38,7 @@ pub struct UpdateChecker {
 
 #[derive(Debug, Clone)]
 pub enum UpdateCheckResult {
+    #[allow(dead_code)]
     Available { version: String, url: String, notes: String },
     UpToDate,
     Error(String),
@@ -132,7 +131,7 @@ impl UpdateChecker {
         }
 
         let current_version = Version::parse(CURRENT_VERSION).ok();
-        let latest_version = Version::parse(&release.tag_name.trim_start_matches('v')).ok();
+        let latest_version = Version::parse(release.tag_name.trim_start_matches('v')).ok();
 
         match (current_version, latest_version) {
             (Some(current), Some(latest)) if latest > current => {

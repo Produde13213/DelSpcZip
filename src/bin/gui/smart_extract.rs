@@ -2,7 +2,7 @@
 
 use std::path::{Path, PathBuf};
 use std::collections::HashMap;
-use delspczip::archive::{ArchiveScan, EntryInfo};
+use delspczip::archive::ArchiveScan;
 
 /// Represents the root structure of an archive
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -80,41 +80,6 @@ impl ArchiveRootStructure {
             ArchiveRootStructure::MultipleItems(items) => {
                 format!("{} items at root — a folder will be created to keep them organized", items.len())
             }
-        }
-    }
-}
-
-/// Options for smart extraction behavior
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum SmartExtractMode {
-    /// Always use smart extraction
-    Always,
-    /// Use smart extraction only for single-root archives
-    SingleRootOnly,
-    /// Never use smart extraction (traditional behavior)
-    Never,
-}
-
-impl Default for SmartExtractMode {
-    fn default() -> Self {
-        SmartExtractMode::Always
-    }
-}
-
-impl SmartExtractMode {
-    pub fn label(&self) -> &'static str {
-        match self {
-            SmartExtractMode::Always => "Always (recommended)",
-            SmartExtractMode::SingleRootOnly => "Only for single-root archives",
-            SmartExtractMode::Never => "Never (traditional)",
-        }
-    }
-    
-    pub fn hint(&self) -> &'static str {
-        match self {
-            SmartExtractMode::Always => "Automatically organize extracted files: single files/folders go directly, multiple items get a folder",
-            SmartExtractMode::SingleRootOnly => "Only apply smart extraction when archive has a single root item",
-            SmartExtractMode::Never => "Always extract into a folder named after the archive",
         }
     }
 }
